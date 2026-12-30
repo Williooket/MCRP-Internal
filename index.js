@@ -46,6 +46,11 @@ const config = (() => {
       giveaway: str('ICON_GIVEAWAY'), affiliations: str('ICON_AFFILIATIONS'), guidelines: str('ICON_GUIDELINES'),
     },
     joinRoles: ids('JOIN_ROLE_IDS'),
+    welcome: {
+      channel: id('WELCOME_CHANNEL_ID'),
+      verifyChannel: id('VERIFICATION_CHANNEL_ID'),
+      message: str('WELCOME_MESSAGE', 'Welcome {user} to **{server}**! Press **Verify** below to unlock the server.').replaceAll('\\n', '\n'),
+    },
     hrRoles: ids('HR_ROLE_IDS'),
     shrRoles: ids('SHR_ROLE_IDS'),
 
@@ -1342,9 +1347,31 @@ const counting = (() => {
  * JOIN ROLES
  * ==================================================================================================== */
 const join = (() => {
-  /* Gives new members the roles from JOIN_ROLE_IDS. Bots are skipped. */
+  const { ActionRowBuilder } = require('discord.js');
+
+  /* A plain text message with a link to the verification channel and the member count. */
+  function welcomeMessage(member) {
+    const { verifyChannel, message } = config.welcome;
+    const total = member.guild.memberCount.toLocaleString('en-US');
+    const values = { user: `<@${member.id}>`, server: config.serverName, count: total };
+    const row = new ActionRowBuilder();
+    if (verifyChannel) row.addComponents(ui.linkButton(`https://discord.com/channels/${config.guildId}/${verifyChannel}`, 'Verify'));
+    row.addComponents(ui.stat('Members', total));
+    return {
+      content: ui.cut(message.replace(/\{(user|server|count)\}/g, (_, key) => values[key]), 2000),
+      components: [row], allowedMentions: { parse: [], users: [member.id] },
+    };
+  }
+  async function welcome(member) {
+    if (!config.welcome.channel) return;
+    const channel = await member.client.channels.fetch(config.welcome.channel);
+    await channel.send(welcomeMessage(member));
+  }
+
+  /* Welcomes new members and gives them the roles from JOIN_ROLE_IDS. Bots are skipped. */
   async function onJoin(member) {
     if (member.guild.id !== config.guildId || member.user.bot) return;
+    await welcome(member).catch(error => console.warn(`[welcome] Could not welcome ${member.user.username}: ${error.message}`));
     for (const id of config.joinRoles) {
       await member.roles.add(id, 'Joined the server')
         .catch(error => console.warn(`[join] Could not give role ${id} to ${member.user.username}: ${error.message}`));
@@ -1352,6 +1379,11 @@ const join = (() => {
   }
   /* Warns at startup about roles that could never be given, instead of failing when someone joins. */
   async function ready(client) {
+    const { channel, verifyChannel } = config.welcome;
+    for (const [name, id] of [['WELCOME_CHANNEL_ID', channel], ['VERIFICATION_CHANNEL_ID', verifyChannel]]) {
+      if (channel && id && !await client.channels.fetch(id).catch(() => null)) console.warn(`[welcome] The bot cannot see the channel in ${name}.`);
+    }
+    if (channel && !verifyChannel) console.warn('[welcome] VERIFICATION_CHANNEL_ID is empty, so the Verify button is left out.');
     if (!config.joinRoles.length) return;
     const guild = await client.guilds.fetch(config.guildId);
     const me = await guild.members.fetchMe();
@@ -1428,8 +1460,8 @@ async function onReady(client) {
 
 function createClient() {
   const client = new Client({
-    // Server Members Intent is only asked for when join roles are used, since Discord refuses the login if it is off.
-    intents: [...(config.joinRoles.length ? [GatewayIntentBits.GuildMembers] : []), GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildExpressions],
+    // Server Members Intent is only asked for when welcomes or join roles are used, since Discord refuses the login if it is off.
+    intents: [...(config.joinRoles.length || config.welcome.channel ? [GatewayIntentBits.GuildMembers] : []), GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent, GatewayIntentBits.GuildExpressions],
     partials: [Partials.Channel, Partials.Message],
     allowedMentions: { parse: [] },
     makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 50 }),
